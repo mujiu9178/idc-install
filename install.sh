@@ -7,14 +7,39 @@ fail() {
     exit 1
 }
 
+# APT waits for dpkg, but its lists and archives locks can still fail immediately.
+run_apt() {
+    local deadline=$((SECONDS + 600)) log rc
+    log=$(mktemp)
+    while :; do
+        if LC_ALL=C apt-get -o Acquire::Retries=3 -o DPkg::Lock::Timeout=15 "$@" 2>&1 | tee "$log"; then
+            rm -f "$log"
+            return 0
+        else
+            rc=$?
+        fi
+        if ! grep -Eq '^E: (Could not get lock |Unable to acquire the dpkg .*lock|Unable to lock directory )' "$log"; then
+            rm -f "$log"
+            return "$rc"
+        fi
+        if (( SECONDS + 5 >= deadline )); then
+            rm -f "$log"
+            echo '等待软件包管理器超过 10 分钟。请等系统更新结束后重跑安装命令，不要删除锁文件。' >&2
+            return "$rc"
+        fi
+        echo '系统正在更新或安装其他软件包，5 秒后自动重试。请勿删除锁文件。' >&2
+        sleep 5
+    done
+}
+
 dependencies() {
     if command -v git >/dev/null && command -v ssh >/dev/null && command -v ssh-keygen >/dev/null && command -v flock >/dev/null; then
         return
     fi
     if command -v apt-get >/dev/null; then
         export DEBIAN_FRONTEND=noninteractive
-        apt-get -o Acquire::Retries=3 update
-        apt-get -o Acquire::Retries=3 install -y --no-remove git openssh-client ca-certificates util-linux
+        run_apt update
+        run_apt install -y --no-remove git openssh-client ca-certificates util-linux
     elif command -v dnf >/dev/null; then
         dnf install -y git openssh-clients ca-certificates util-linux
     else
